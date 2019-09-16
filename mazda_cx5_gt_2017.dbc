@@ -169,10 +169,11 @@ BO_ 863 CAM_TRAFFIC_SIGNS: 8 XXX
  SG_ STOP_SIGN : 31|4@0+ (1,0) [0|1] "" XXX
  SG_ NEW_SIGNAL_3 : 55|1@0+ (1,0) [0|127] "" XXX
  SG_ FORWARD_COLLISION : 40|8@1+ (1,0) [0|7] "" XXX
- SG_ SPEED_SIGN_MAYBE : 32|1@0+ (1,0) [0|32767] "" XXX
- SG_ SPEED_SIGN1 : 0|3@1+ (1,0) [0|7] "" XXX
- SG_ NEW_SIGNAL_5 : 4|2@0+ (1,0) [0|32767] "" XXX
- SG_ SPEED_SIGN2 : 15|4@0+ (1,0) [0|15] "" XXX
+ SG_ NEW_SIGNAL_1 : 13|2@0+ (1,0) [0|3] "" XXX
+ SG_ SPEED_SIGN : 4|7@0+ (1,0) [0|15] "" XXX
+ SG_ NEW_SIGNAL_2 : 52|5@0+ (1,0) [0|31] "" XXX
+ SG_ NEW_SIGNAL_4 : 33|1@0+ (1,0) [0|1] "" XXX
+ SG_ SPEED_SIGN_CAM : 32|1@0+ (1,0) [0|32767] "" XXX
 
 BO_ 1157 CAM_SETTINGS: 8 XXX
  SG_ NEW_SIGNAL_2 : 14|1@0+ (1,0) [0|1] "" XXX
@@ -749,8 +750,8 @@ BO_ 1248 MOB4: 8 XXX
 
 CM_ SG_ 605 PED_BRAKE "3: no brake, 4: brake";
 CM_ SG_ 605 BRAKE_WARNING "Flashing brake warning and audible alert for potential forward collision";
-CM_ SG_ 863 SPEED_SIGN1 "3, 30mph, 2, 45mph";
-CM_ SG_ 863 SPEED_SIGN2 "5: 45mph, 9: 30mph, 1, 60mph";
+CM_ SG_ 863 SPEED_SIGN "speed limit in MPH";
+CM_ SG_ 863 SPEED_SIGN_CAM "1: The speed limit is recognized by the camera. 0: speed limit is map based or is not available";
 CM_ SG_ 1157 SBS_WARNING_DISTANCE "1 far, 2 mid, 3 near";
 CM_ SG_ 1157 SBS_SCBC "1 off, 2 on";
 CM_ SG_ 1157 LKAS_ASSIT_TIMING "1 at, 0 before";
