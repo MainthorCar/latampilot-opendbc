@@ -1,3 +1,4 @@
+import os  # T1 LONG 07-12
 from opendbc.car.structs import car
 from opendbc.car import get_safety_config
 from opendbc.car.interfaces import CarInterfaceBase
@@ -49,6 +50,15 @@ class CarInterface(CarInterfaceBase):
         CHERY_JETOUR_SAFETY_PARAM | CHERY_NATIVE_HUD_FWD_PARAM
       )
       ret.autoResumeSng = False
+      ret.steerActuatorDelay = 0.08  # T1 TEST 06-12 (volante): medido 70-90 ms
+      # T1 LONG 07-12: el Kommu controla la velocidad (como el Proton). Interruptor: /data/t1_long_activo
+      if os.path.exists("/data/t1_long_activo"):
+        ret.openpilotLongitudinalControl = True
+        ret.longitudinalActuatorDelay = 0.5  # medido: 0,50 s (07-12, con pasamano) y 0,55 s (06-12)
+        ret.stopAccel = -2.0  # lo que pide la camara con el auto quieto (estado 0x16)
+        # capa 3: en 1.0 ya no existen startingState, startAccel, stoppingDecelRate, vEgoStopping
+        # ni vEgoStarting (el control de velocidad de 1.0 los maneja solo). Valores de 0.10.3:
+        # startingState=True, startAccel=1.2, stoppingDecelRate=0.3, vEgoStopping=0.25, vEgoStarting=0.25
     elif candidate == CAR.CHERY_OMODA_5:
       ret.safetyConfigs[0].safetyParam = CHERY_OMODA_SAFETY_PARAM
       if OMODA_DISABLE_TORQUE_SPOOF:

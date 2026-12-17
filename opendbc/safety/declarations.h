@@ -348,6 +348,14 @@ typedef struct {
   bool chery_tiggo22_acc_latched;
   uint8_t chery_tiggo22_set_speed;
   uint8_t chery_tiggo22_distance_bar;
+
+  // capa 3 (T1)
+  uint32_t chery_t1_acc_ts;        // T1 PASAMANO 07-12
+  bool chery_t1_acc_seen;          // T1 PASAMANO 07-12
+  uint32_t chery_t1_gas_tap_ts;    // T1 SALIDA 06-12
+  bool chery_t1_gas_tap_seen;      // T1 SALIDA 06-12
+  uint32_t chery_t1_gas_tap_win;   // T1 SALIDA22: 50 ms pisado, 15 ms pie levantado
+  bool chery_t1_lk_activo;         // T1 VOLANTE200
 } SafetyState;
 
 typedef struct {
@@ -403,6 +411,7 @@ typedef struct {
   bool chery_icaur_safety;
   bool chery_native_hud_fwd;
   bool chery_tiggo22_safety;
+  bool chery_jetour_safety;  // capa 3: T1 STOP&GO 06-12
 } SafetySetup;
 
 typedef struct {

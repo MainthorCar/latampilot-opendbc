@@ -102,6 +102,74 @@ def create_hud_override(packer, cam_hud: dict, counter: int):
   return packer.make_can_msg("HUD", CANBUS.main_bus, signals)
 
 
+def create_t1_gas_tap(t1_fa, pedal: int = 0x0B):
+  """T1 SALIDA 06-12: 0xFA con un toque suave de acelerador, SOLO hacia la camara (bus 2).
+  Formato medido: b0 b1 CS P b4 b5 P (0x80|contador); CS = ~(suma de los otros 7 bytes)."""
+  from opendbc.car.can_definitions import CanData
+  b0, b1, b4, b5, cnt = t1_fa
+  d = [b0, b1, 0, pedal, b4, b5, pedal, 0x80 | ((cnt + 1) & 0xF)]
+  d[2] = (~sum(d)) & 0xFF
+  return CanData(0xFA, bytes(d), 2)
+
+
+def _t1_crc8(d) -> int:
+  """T1 SALIDA2: CRC8 SAE J1850 (poly 0x1D, inicio 0xFF, xor final 0xFF), medido en 0x107 y 0x160."""
+  c = 0xFF
+  for b in d:
+    c ^= b
+    for _ in range(8):
+      c = ((c << 1) ^ 0x1D) & 0xFF if c & 0x80 else (c << 1) & 0xFF
+  return c ^ 0xFF
+
+
+def create_t1_gas_tap2(t1_fa, cnt: int, pedal: int = 0x0B):
+  """T1 SALIDA2: 0xFA con toque suave y contador propio continuo, SOLO a la camara (bus 2).
+  T1 SALIDA21: pedal=0 = pie levantado (sin el bit 0x80 de pisado)."""
+  from opendbc.car.can_definitions import CanData
+  b0, b1, b4, b5, _ = t1_fa
+  d = [b0, b1, 0, pedal, b4, b5, pedal, (0x80 if pedal else 0) | (cnt & 0xF)]
+  d[2] = (~sum(d)) & 0xFF
+  return CanData(0xFA, bytes(d), 2)
+
+
+def create_t1_pt107(b, cnt: int, pisado: bool = True):
+  """T1 SALIDA2: copia del 0x107 real con byte14 bit7 (acelerador pisado), SOLO a la camara."""
+  from opendbc.car.can_definitions import CanData
+  d = list(b[:32])
+  if pisado:  # T1 SALIDA21: False = copia real (pie levantado)
+    d[14] |= 0x80
+  d[30] = (d[30] & 0xF0) | (cnt & 0xF)
+  d[31] = _t1_crc8(d[:31])
+  return CanData(0x107, bytes(d), 2)
+
+
+def create_t1_pt160(b, cnt: int, demanda: int = 0x10):
+  """T1 SALIDA2: copia del 0x160 real con byte1 (pedido del conductor) >= demanda, SOLO a la camara."""
+  from opendbc.car.can_definitions import CanData
+  d = list(b[:8])
+  d[1] = max(d[1], demanda)
+  d[6] = (d[6] & 0xF0) | (cnt & 0xF)
+  d[7] = _t1_crc8(d[:7])
+  return CanData(0x160, bytes(d), 2)
+
+
+def t1_3a2_con_accel(d8, accel: float):
+  """T1 LONG 07-12: el mismo 0x3A2 de la camara con otro pedido de aceleracion (bytes 0-1) y su numero de control (byte 7).
+  Contador (byte 6), estado (bits bajos del byte 1) y bytes 2-5 quedan los de la camara."""
+  raw = int(round((min(max(accel, -5.0), 2.0) + 5.0) / 0.005))
+  n = bytearray(d8[:8])
+  n[0] = (raw >> 3) & 0xFF
+  n[1] = ((raw & 7) << 5) | (n[1] & 0x1F)
+  n[7] = chery_checksum(0x3A2, None, n)
+  return bytes(n)
+
+
+def create_t1_acc_3a2(d8):
+  """T1 PASAMANO 07-12: copia IDENTICA del 0x3A2 de la camara (pedido de aceleracion del ACC), hacia el auto (bus 0)."""
+  from opendbc.car.can_definitions import CanData
+  return CanData(0x3A2, bytes(d8[:8]), 0)
+
+
 def create_pcm_button(packer, counter: int, bus: int, button: str):
   """Build a PCM_BUTTONS frame asserting exactly one of ICC_TOGGLE / CRUISE_BUTTON (SET) / RES_BUTTON.
 
@@ -172,6 +240,11 @@ def create_eps_passthrough(packer, steering_angle_deg: float, driver_torque: int
   })
 
 
+def create_lkas_info_passthrough(packer, raw):
+  """T1 TEST 06-12: 0x394 hacia la camara identico al del EPS (contador propio)."""
+  return packer.make_can_msg("LKAS_INFO", CANBUS.cam_bus, dict(raw))
+
+
 def create_lkas_info_torque_spoof(packer, lkas_enable, spoof_active,
                                   steer_related=0.0, apply_spoof_offset=True,
                                   inject_on_cam=False):
@@ -189,7 +262,7 @@ def create_lkas_info_torque_spoof(packer, lkas_enable, spoof_active,
     "STEER_RELATED": float(steer_related),
   }
   msg = packer.make_can_msg("LKAS_INFO", CANBUS.main_bus, signals)
-  msgs = [msg]
+  msgs = []  # T1 TEST 05-12: sin copia en PT (0x394 choca con el del EPS en bus 0)
   if inject_on_cam:
     # This is one logical frame mirrored to a second bus. Pack it only once so
     # both copies share the same rolling counter and checksum.

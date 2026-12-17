@@ -30,7 +30,63 @@
 // True when FL/FR wheel speeds are near zero; used to pre-arm PT->cam torque blocks
 // while parked (matches CarController cam_spoof at standstill).
 
+// ---------- capa 3 (T1) ----------
+#define CHERY_GAS 0xFAU  // T1 SALIDA 06-12: pedal del acelerador
+#define CHERY_T1_PT107 0x107U  // T1 SALIDA2 06-12: byte14 0x80 = acelerador pisado (CAN FD 32 bytes)
+#define CHERY_T1_PT160 0x160U  // T1 SALIDA2 06-12: byte1 = pedido del conductor
+#define CHERY_T1_ACC 0x3A2U  // T1 PASAMANO 07-12: pedido de aceleracion del ACC (camara -> auto)
+#define CHERY_T1_ACC_MAX_RAW 1400U  // T1 PASAMANO: +2,0 m/s2 (raw*0,005-5)
+#define CHERY_T1_ACC_WIN 60000U  // T1 PASAMANO: 60 ms sin copia del Kommu = vuelve el de la camara
+// T1 VOLANTE200 09-12: segunda barrera del volante. Angulos en decimas de grado.
+#define CHERY_T1_ANG_CERO 7801  // valor crudo de 0 grados (0,1 * raw - 780,1)
+#define CHERY_T1_ANG_PASO 60  // 6 grados por mensaje (el Kommu usa 4)
+#define CHERY_T1_ANG_INICIO 250  // al tomar el volante: a 25 grados o menos del angulo real (el Kommu usa 20)
+
+static int chery_t1_angulo(const CANPacket_t *msg) {  // T1 VOLANTE200: mismo formato en 0x1D3 y 0x345
+  const uint32_t raw = ((uint32_t)msg->data[0] << 6U) | ((uint32_t)msg->data[1] >> 2U);
+  return (int)raw - CHERY_T1_ANG_CERO;
+}
+
+// T1 VOLANTE200: true = el pedido de giro activo se puede mandar al auto
+static bool chery_t1_volante_ok(int ang) {
+  static const AngleSteeringLimits T1_LIMITES = {.max_angle = 3600, .angle_deg_to_can = 10.0f, .frequency = 50U};
+  // T1 TOPE360: 360 grados hasta 16 km/h, 250 a 20, 160 a 25, 120 desde 30 km/h. Se resta 1 m/s para no frenar pedidos buenos por diferencia de lectura.
+  static const struct lookup_t T1_TOPE = {{4.4444f, 5.5556f, 6.9444f}, {360.0f, 250.0f, 160.0f}};
+  static const struct lookup_t T1_TOPE_2 = {{6.9444f, 8.3333f, 8.3333f}, {160.0f, 120.0f, 120.0f}};
+  const float vel = ((float)safety.vehicle_speed.min / VEHICLE_SPEED_FACTOR) - 1.0f;
+  const float tope_f = (safety_interpolate((vel < 6.9444f) ? T1_TOPE : T1_TOPE_2, vel) * T1_LIMITES.angle_deg_to_can) + 1.0f;
+  const int tope = (int)tope_f;
+
+  bool mal = !safety.controls_allowed;
+  mal = mal || safety_max_limit_check(ang, tope, -tope);
+  if (safety.chery_t1_lk_activo) {
+    mal = mal || safety_max_limit_check(ang, safety.desired_angle_last + CHERY_T1_ANG_PASO, safety.desired_angle_last - CHERY_T1_ANG_PASO);
+  } else {
+    mal = mal || safety_max_limit_check(ang, safety.angle_meas.max + CHERY_T1_ANG_INICIO, safety.angle_meas.min - CHERY_T1_ANG_INICIO);
+  }
+  // el contador de mensajes por segundo se lleva siempre, como en el original (|=)
+  const bool rt_mal = rt_angle_rate_limit_check(T1_LIMITES);
+  mal = mal || rt_mal;
+  // despues de un rechazo, el proximo pedido tiene que arrancar otra vez cerca del angulo real
+  safety.chery_t1_lk_activo = !mal;
+  safety.desired_angle_last = ang;
+  return !mal;
+}
+
 static void chery_rx_hook(const CANPacket_t *msg) {
+  // T1 VOLANTE200: angulo real del volante y velocidad, para la segunda barrera
+  if (safety_setup.chery_jetour_safety && (msg->bus == 0U)) {
+    if (msg->addr == CHERY_EPS) {
+      update_sample(&safety.angle_meas, chery_t1_angulo(msg));
+    }
+    if (msg->addr == CHERY_WHEELSPEED_2) {
+      const uint32_t rueda_i = ((uint32_t)msg->data[0] << 8U) | msg->data[1];
+      const uint32_t rueda_d = ((uint32_t)msg->data[2] << 8U) | msg->data[3];
+      const float ruedas = (float)rueda_i + (float)rueda_d;
+      UPDATE_VEHICLE_SPEED(ruedas * 0.5f * 0.01f * KPH_TO_MS);
+    }
+  }
+
   // Tiggo 8 Pro 2022-24: match CarState — ACC enable is LKA_STATUS (0x3A5) on PT.
   // TIGGO_8_ACC_ENABLE flickers low at standstill while ACC still holds; latch for
   // pcm_cruise_check so controls_allowed stays aligned with CarState cruise latch.
@@ -68,8 +124,15 @@ static void chery_rx_hook(const CANPacket_t *msg) {
   if (!safety_setup.chery_tiggo22_safety && (msg->addr == CHERY_HUD) && (GET_LEN(msg) >= 5U)) {
     const bool hud_bus_ok = (msg->bus == 2U) || (safety_setup.chery_omoda_safety && (msg->bus == 0U));
     if (hud_bus_ok) {
-      const uint8_t cruise_state = (uint8_t)((msg->data[4] >> 2) & 0x3U);
-      const bool cruise_engaged = (cruise_state == 3U);
+      // T1 STOP&GO 06-12: en el Jetour T1 el modo son 3 bits (3 activo, 5 detenido, 6 pise acelerador, 7 reanuda)
+      const uint8_t cruise_mode = (uint8_t)((msg->data[4] >> 2) & 0x7U);
+      const uint8_t cruise_state = (uint8_t)(cruise_mode & 0x3U);
+      bool cruise_engaged;
+      if (safety_setup.chery_jetour_safety) {
+        cruise_engaged = (cruise_mode == 3U) || (cruise_mode == 5U) || (cruise_mode == 6U) || (cruise_mode == 7U);
+      } else {
+        cruise_engaged = (cruise_state == 3U);
+      }
       pcm_cruise_check(cruise_engaged);
     }
   }
@@ -97,6 +160,12 @@ static safety_config chery_init(uint16_t param) {
   static const RxCheck chery_rx_checks_j7[] = {
     {.msg = {{CHERY_HUD, 2U, 8U, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, {0}, {0}}},
     {.msg = {{CHERY_WHEELSPEED_2, 0U, 8U, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, {0}, {0}}},
+  };
+  // T1 VOLANTE200: igual que j7 mas el EPS (sin esto el panda no lee el angulo real)
+  static const RxCheck chery_rx_checks_jetour[] = {
+    {.msg = {{CHERY_HUD, 2U, 8U, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, {0}, {0}}},
+    {.msg = {{CHERY_WHEELSPEED_2, 0U, 8U, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, {0}, {0}}},
+    {.msg = {{CHERY_EPS, 0U, 8U, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, {0}, {0}}},
   };
   static const RxCheck chery_rx_checks_omoda[] = {
     {.msg = {{CHERY_HUD, 0U, 8U, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, {0}, {0}}},
@@ -128,6 +197,10 @@ static safety_config chery_init(uint16_t param) {
     {CHERY_LKAS_INFO, 0, 8, .check_relay = false},
     {CHERY_LKAS_INFO, 2, 8, .check_relay = false},
     {CHERY_EPS, 2, 8, .check_relay = false},
+    {CHERY_GAS, 2, 8, .check_relay = false},  // T1 SALIDA 06-12: toque de acelerador solo a la camara
+    {CHERY_T1_PT107, 2, 32, .check_relay = false},  // T1 SALIDA2 06-12
+    {CHERY_T1_PT160, 2, 8, .check_relay = false},  // T1 SALIDA2 06-12
+    {CHERY_T1_ACC, 0, 8, .check_relay = false},  // T1 PASAMANO 07-12: copia del 0x3A2 al auto
   };
   // capa 2: en 1.0 set_safety_hooks() ya deja safety.controls_allowed en false
   safety_setup.chery_omoda_safety = (param & CHERY_OMODA_SAFETY_PARAM) != 0U;
@@ -135,13 +208,20 @@ static safety_config chery_init(uint16_t param) {
   safety_setup.chery_icaur_safety = (param & CHERY_ICAUR_SAFETY_PARAM) != 0U;
   safety_setup.chery_native_hud_fwd = (param & CHERY_NATIVE_HUD_FWD_PARAM) != 0U;
   safety_setup.chery_tiggo22_safety = (param & CHERY_TIGGO22_SAFETY_PARAM) != 0U;
+  safety_setup.chery_jetour_safety = (param & CHERY_JETOUR_SAFETY_PARAM) != 0U;  // T1 STOP&GO 06-12
+  safety.chery_t1_gas_tap_seen = false;  // T1 SALIDA 06-12
+  safety.chery_t1_gas_tap_ts = 0U;
+  safety.chery_t1_gas_tap_win = 50000U;
+  safety.chery_t1_acc_seen = false;  // T1 PASAMANO 07-12
+  safety.chery_t1_acc_ts = 0U;
+  safety.chery_t1_lk_activo = false;  // T1 VOLANTE200
   safety.chery_vehicle_stopped = true;
   safety.chery_tiggo22_acc_latched = false;
   safety.chery_tiggo22_set_speed = 0U;
   safety.chery_tiggo22_distance_bar = 3U;
   safety_config ret;
   if ((param & CHERY_JETOUR_SAFETY_PARAM) != 0U) {
-    ret = BUILD_SAFETY_CFG(chery_rx_checks_j7, CHERY_JETOUR_TX_MSGS);
+    ret = BUILD_SAFETY_CFG(chery_rx_checks_jetour, CHERY_JETOUR_TX_MSGS);  // T1 VOLANTE200
   } else if (safety_setup.chery_omoda_safety) {
     ret = BUILD_SAFETY_CFG(chery_rx_checks_omoda, CHERY_TX_MSGS);
   } else if (safety_setup.chery_icaur_safety) {
@@ -155,8 +235,36 @@ static safety_config chery_init(uint16_t param) {
 }
 
 static bool chery_tx_hook(const CANPacket_t *msg) {
-  SAFETY_UNUSED(msg);
-  return true;
+  bool tx = true;
+  // T1 VOLANTE200 09-12: revisar cada pedido de giro activo; "sin pedido" pasa siempre
+  if (safety_setup.chery_jetour_safety && (msg->addr == CHERY_LANE_KEEP) && (msg->bus == 0U)) {
+    if ((msg->data[1] & 0x2U) != 0U) {
+      tx = chery_t1_volante_ok(chery_t1_angulo(msg));
+    } else {
+      safety.chery_t1_lk_activo = false;
+    }
+  }
+  // T1 SALIDA 06-12: toque de acelerador hacia la camara solo con permiso y auto detenido
+  if (((msg->addr == CHERY_GAS) || (msg->addr == CHERY_T1_PT107) || (msg->addr == CHERY_T1_PT160)) && (msg->bus == 2U)) {  // T1 SALIDA2
+    tx = safety.controls_allowed && safety.chery_vehicle_stopped;
+    if (tx) {
+      safety.chery_t1_gas_tap_ts = microsecond_timer_get();
+      if (msg->addr == CHERY_GAS) {  // T1 SALIDA22
+        safety.chery_t1_gas_tap_win = ((msg->data[7] & 0x80U) != 0U) ? 50000U : 15000U;
+      }
+      safety.chery_t1_gas_tap_seen = true;
+    }
+  }
+  // T1 PASAMANO 07-12: 0x3A2 al auto solo en el T1, con permiso (crucero activo) y aceleracion <= +2,0 m/s2
+  if ((msg->addr == CHERY_T1_ACC) && (msg->bus == 0U)) {
+    const uint16_t acc_raw = (uint16_t)(((uint16_t)msg->data[0] << 3U) | ((uint16_t)msg->data[1] >> 5U));
+    tx = safety_setup.chery_jetour_safety && safety.controls_allowed && (acc_raw <= CHERY_T1_ACC_MAX_RAW);
+    if (tx) {
+      safety.chery_t1_acc_ts = microsecond_timer_get();
+      safety.chery_t1_acc_seen = true;
+    }
+  }
+  return tx;
 }
 
 static bool chery_fwd_hook(int bus_num, int addr) {
@@ -172,6 +280,10 @@ static bool chery_fwd_hook(int bus_num, int addr) {
     if (safety_setup.chery_tiggo22_safety && ((addr == (int)CHERY_TIGGO22_LK) ||
                                  (addr == (int)CHERY_STEER_STATUS))) {
       block = safety.controls_allowed;
+    } else if ((addr == (int)CHERY_T1_ACC) && safety_setup.chery_jetour_safety && safety.controls_allowed && safety.chery_t1_acc_seen &&
+               (safety_get_ts_elapsed(microsecond_timer_get(), safety.chery_t1_acc_ts) < CHERY_T1_ACC_WIN)) {
+      // T1 PASAMANO 07-12: frenar el 0x3A2 de la camara SOLO mientras el Kommu manda su copia (ultimos 60 ms)
+      block = true;
     } else if (addr == (int)CHERY_LANE_KEEP) {
       block = true;
     } else if ((addr == (int)CHERY_HUD) && !safety_setup.chery_omoda_safety && !safety_setup.chery_icaur_safety && !safety_setup.chery_native_hud_fwd) {
@@ -193,7 +305,11 @@ static bool chery_fwd_hook(int bus_num, int addr) {
   // When safety_setup.chery_omoda_no_torque_spoof is set, leave native PT->cam torque frames
   // alone so the meter still sees stock EPS/LKAS while Python spoof is disabled.
   if (bus_num == 0) {
-    if ((addr == (int)CHERY_EPS) && chery_cam_torque_spoof_active() && !safety_setup.chery_omoda_no_torque_spoof) {
+    // T1 SALIDA 06-12: mientras el Kommu manda el toque (y 50 ms despues), no reenviar el 0xFA real a la camara
+    if (((addr == (int)CHERY_GAS) || (addr == (int)CHERY_T1_PT107) || (addr == (int)CHERY_T1_PT160)) && safety.chery_t1_gas_tap_seen &&  // T1 SALIDA2
+        (safety_get_ts_elapsed(microsecond_timer_get(), safety.chery_t1_gas_tap_ts) < safety.chery_t1_gas_tap_win)) {  // T1 SALIDA22
+      block = true;
+    } else if ((addr == (int)CHERY_EPS) && chery_cam_torque_spoof_active() && !safety_setup.chery_omoda_no_torque_spoof) {
       block = true;
     } else if ((addr == (int)CHERY_LKAS_INFO) && safety.controls_allowed && !safety_setup.chery_omoda_no_torque_spoof) {
       block = true;

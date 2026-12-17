@@ -41,6 +41,20 @@ ButtonType = car.CarState.ButtonEvent.Type
 _TIGGO_PLATFORMS = (CAR.CHERY_TIGGO_8_PRO_2025, CAR.CHERY_TIGGO_8_PRO_2022_2024)
 _JETOUR_T1_PHEV = CAR.CHERY_JETOUR_T1_IDM_PHEV
 
+# T1 VOLANTE200 09-12: mismos numeros que en el panda (chery.h)
+T1_TOPE = ((16.0, 360.0), (20.0, 250.0), (25.0, 160.0), (30.0, 120.0))  # T1 TOPE360: (km/h, grados)
+T1_PASO_MAX = 4.0  # grados por mensaje (50 por segundo)
+T1_LEJOS_MAX = 20.0  # grados entre el pedido y el volante real (el panda acepta arrancar hasta a 25)
+
+
+def t1_tope_angulo(CS) -> float:
+  """T1 TOPE360: 360 grados hasta 16 km/h, 250 a 20, 160 a 25, 120 desde 30."""
+  kph = max(CS.out.vEgo, CS.out.vEgoRaw) * 3.6
+  for (v0, a0), (v1, a1) in zip(T1_TOPE, T1_TOPE[1:], strict=False):
+    if kph <= v1:
+      return a0 + (a1 - a0) * max(kph - v0, 0.0) / (v1 - v0)
+  return T1_TOPE[-1][1]
+
 
 class CarController(CarControllerBase):
   def __init__(self, dbc_names, CP):
@@ -63,6 +77,29 @@ class CarController(CarControllerBase):
     self.autoresume_burst_idx = 0  # alternates RES (even) / SET (odd)
     self.hud_counter = 0
     self.eps_spoof_counter = 0
+    self.t1_espera_tope = True  # T1 VOLANTE200: solto el volante y todavia no volvio a estar dentro del tope
+    self.t1_ref = None  # T1 TEST 06-12 (manos)
+    self.t1_toque_hasta = 0
+    self.t1_resume_cnt = 0  # T1 SALIDA 06-12
+    self.t1_tap_left = 0
+    self.t1_tap_next = 0
+    self.t1_avanzo = False  # T1 SALIDA2: la camara mostro "el vehiculo de adelante avanzo" en esta parada
+    self.t1_cnt = [0, 0, 0]  # T1 SALIDA2: contadores propios de 0xFA, 0x107, 0x160
+    self.t1_vio7 = 0  # T1 SALIDA21: ciclos seguidos con la camara en modo 7 durante el toque
+    self.t1_soltar = 0  # T1 SALIDA21: ciclos de "pie levantado" al terminar el toque
+    import os as _os  # T1 PASAMANO 07-12: interruptor = archivo /data/t1_pasamano_activo
+    self.t1_pasamano = CP.carFingerprint == _JETOUR_T1_PHEV and _os.path.exists("/data/t1_pasamano_activo")
+    self.t1_long_gracia = 0  # T1 LONG 07-12: tramas de la camara sin tocar despues de salir de una parada
+    self.t1_salida_real = False  # T1 PARADA 12-12: hubo toque del Kommu o acelero el conductor en esta parada
+    # T1 SALIDA LEAD 12-12: interruptor = archivo /data/t1_salida_lead_activo
+    self.t1_salida_lead = CP.carFingerprint == _JETOUR_T1_PHEV and _os.path.exists("/data/t1_salida_lead_activo")
+    # T1 PASO C 17-12: el Kommu manda la velocidad, la camara queda de seguridad. Interruptor: /data/t1_paso_c_activo
+    self.t1_paso_c = CP.carFingerprint == _JETOUR_T1_PHEV and _os.path.exists("/data/t1_paso_c_activo")
+    self.t1_c_ult = None  # T1 PASO C: ultimo pedido mandado al auto (para subir sin tirones)
+    self.t1_sm = None
+    self.t1_lead_dmin = 1e9
+    self.t1_lead_cnt = 0
+    self.t1_lead_frame = 0
     self.eps_spoof_armed = False  # latched on first cam-spoof frame to sync with PT counter
     self.eps_tap_active_for = 0   # frames remaining on the current HOW-suppression tap
     # iCaur steer override latch (pressed / firm yank / opposing torque)
@@ -129,7 +166,21 @@ class CarController(CarControllerBase):
       return CS.out.steeringAngleDeg
     meas = CS.out.steeringAngleDeg
     prev = self.last_apply_angle if self.last_apply_angle is not None else meas
-    filtered = lowpass_steer_cmd(actuators.steeringAngleDeg, self.last_apply_angle)
+    if self.CP.carFingerprint == _JETOUR_T1_PHEV:  # T1 VOLANTE200: siempre, tambien en el primer mensaje
+      # T1 C2: suavizado extra en ciudad contra el vaiven de 2-3 grados (3 Hz <=20 km/h -> 10 Hz >=50 km/h)
+      import math
+      _kph = CS.out.vEgo * 3.6
+      _f = 3.0 + 7.0 * min(max((_kph - 20.0) / 30.0, 0.0), 1.0)
+      _a = math.exp(-2.0 * math.pi * _f * 0.02)
+      filtered = _a * prev + (1.0 - _a) * actuators.steeringAngleDeg
+      # T1 VOLANTE200: tope segun la velocidad, no alejarse del volante real, y paso maximo por mensaje
+      _tope = t1_tope_angulo(CS)
+      _obj = min(max(filtered, -_tope), _tope)
+      _obj = min(max(_obj, meas - T1_LEJOS_MAX), meas + T1_LEJOS_MAX)
+      self.last_apply_angle = float(min(max(_obj, prev - T1_PASO_MAX), prev + T1_PASO_MAX))
+      return self.last_apply_angle
+    else:
+      filtered = lowpass_steer_cmd(actuators.steeringAngleDeg, self.last_apply_angle)
     self.last_apply_angle = apply_std_steer_angle_limits(
       filtered, prev, CS.out.vEgo, meas, True, CarControllerParams.ANGLE_LIMITS,
     )
@@ -241,6 +292,159 @@ class CarController(CarControllerBase):
       if self.autoresume_burst_left == 0:
         self.autoresume_burst_idx += 1
 
+  def _t1_gas_tap(self, CC, CS, can_sends):
+    """T1 SALIDA 06-12: toque corto de acelerador SOLO a la camara para que el ACC original salga de la parada."""
+    # T1 SALIDA2 06-12: disparo con el cartel de la camara, contador propio y 0x107/0x160 como un pisoton real
+    modo = getattr(CS, "t1_acc_mode", 0)
+    parado6 = CC.enabled and CS.out.standstill and modo == 6
+    if not parado6:
+      self.t1_avanzo = False
+    elif getattr(CS, "t1_msg_avanzo", False):
+      self.t1_avanzo = True
+    copias = CS.t1_fa is not None and getattr(CS, "t1_pt107", None) is not None and getattr(CS, "t1_pt160", None) is not None
+    libre = CC.enabled and not CS.out.brakePressed and not CS.out.gasPressed and copias
+    # T1 SALIDA SIN CARTEL 07-12: ademas del cartel 0x40, sirve "resume" del Kommu seguido 1 s (80 ciclos + los 20 de siempre)
+    _res_ok = libre and parado6 and CC.cruiseControl.resume
+    self.t1_res_largo = getattr(self, "t1_res_largo", 0) + 1 if _res_ok else 0
+    quiere = _res_ok and (self.t1_avanzo or self.t1_res_largo >= 80)
+    # T1 SALIDA LEAD 12-12: tambien sale apenas el Kommu ve que el de adelante se va, sin esperar cartel ni resume
+    se_fue = self._t1_se_fue(parado6) if self.t1_salida_lead else False
+    quiere = quiere or (libre and parado6 and se_fue)
+    self.t1_resume_cnt = self.t1_resume_cnt + 1 if quiere else 0
+    if quiere and se_fue:
+      self.t1_resume_cnt = max(self.t1_resume_cnt, 20)  # T1 SALIDA LEAD: sin la espera de 0,2 s
+    if self.t1_tap_left == 0 and self.t1_resume_cnt >= 20 and self.frame >= self.t1_tap_next:
+      self.t1_tap_left = 30  # 0,3 s
+      self.t1_salida_real = True  # T1 PARADA 12-12
+      self.t1_tap_next = self.frame + 300  # como mucho un toque cada 3 s
+      self.t1_cnt = [CS.t1_fa[4], CS.t1_pt107[30] & 0xF, CS.t1_pt160[6] & 0xF]
+      self.t1_vio7 = 0  # T1 SALIDA21
+      self.t1_soltar = 0
+    # T1 SALIDA21 06-12: pisar hasta que la camara confirme el modo 7 (3 ciclos), y despues soltar prolijo
+    sigue = libre and CS.out.standstill and modo in (3, 6, 7)
+    if self.t1_tap_left > 0:
+      if not sigue:
+        self.t1_tap_left = 0  # freno, acelerador, desconexion, auto andando o ACC apagado: cortar ya
+        self.t1_soltar = 0
+        return
+      self.t1_vio7 = self.t1_vio7 + 1 if modo == 7 else 0
+      if self.t1_vio7 >= 3:
+        self.t1_tap_left = 0  # la camara ya acepto la salida: soltar
+        self.t1_soltar = 2  # T1 SALIDA22b: entrega corta
+      else:
+        self.t1_cnt = [(c + 1) & 0xF for c in self.t1_cnt]
+        can_sends.append(cherycan.create_t1_gas_tap2(CS.t1_fa, self.t1_cnt[0]))
+        can_sends.append(cherycan.create_t1_pt107(CS.t1_pt107, self.t1_cnt[1]))
+        can_sends.append(cherycan.create_t1_pt160(CS.t1_pt160, self.t1_cnt[2]))
+        self.t1_tap_left -= 1
+        if self.t1_tap_left == 0:
+          self.t1_soltar = 2  # T1 SALIDA22b: entrega corta
+        return
+    if self.t1_soltar > 0:
+      if not (libre and CS.out.standstill):
+        self.t1_soltar = 0
+        return
+      self.t1_cnt = [(c + 1) & 0xF for c in self.t1_cnt]
+      can_sends.append(cherycan.create_t1_gas_tap2(CS.t1_fa, self.t1_cnt[0], pedal=0))
+      can_sends.append(cherycan.create_t1_pt107(CS.t1_pt107, self.t1_cnt[1], pisado=False))
+      can_sends.append(cherycan.create_t1_pt160(CS.t1_pt160, self.t1_cnt[2], demanda=0))
+      self.t1_soltar -= 1
+
+  def _t1_se_fue(self, parado6):
+    """T1 SALIDA LEAD 12-12: True si el auto de adelante (radarState del Kommu) se esta yendo."""
+    try:
+      if self.t1_sm is None:
+        from cereal import messaging
+        self.t1_sm = messaging.SubMaster(["radarState"])
+      self.t1_sm.update(0)
+    except Exception:
+      return False
+    if not parado6:
+      self.t1_lead_dmin = 1e9
+      self.t1_lead_cnt = 0
+      return False
+    if self.t1_sm.updated["radarState"]:
+      self.t1_lead_frame = self.frame
+      l = self.t1_sm["radarState"].leadOne
+      ok = False
+      if l.status and l.dRel > 0:
+        self.t1_lead_dmin = min(self.t1_lead_dmin, l.dRel)
+        ok = l.vLead * 3.6 >= 1.0 and l.dRel >= self.t1_lead_dmin + 0.5
+      self.t1_lead_cnt = self.t1_lead_cnt + 1 if ok else 0
+    elif self.frame - self.t1_lead_frame > 20:
+      self.t1_lead_cnt = 0  # sin datos nuevos del de adelante hace 0,2 s: no disparar
+    return self.t1_lead_cnt >= 3
+
+  def _t1_pasamano(self, CC, CS, can_sends):
+    """T1 PASAMANO 07-12 (PRUEBA 1): con el Kommu activo, pasar al auto una copia IDENTICA del 0x3A2 de la camara."""
+    if not self.t1_pasamano:
+      return
+    if not (CC.enabled and CS.out.cruiseState.enabled and not CS.out.brakePressed):
+      return  # sin Kommu, sin crucero o con freno: no mandar nada (el panda deja pasar el de la camara)
+    for d in getattr(CS, "t1_3a2", []):
+      if self.CP.openpilotLongitudinalControl:
+        d = self._t1_long_3a2(CC, CS, d)  # T1 LONG 07-12
+      can_sends.append(cherycan.create_t1_acc_3a2(d))
+
+  def _t1_long_3a2(self, CC, CS, d):
+    """T1 LONG 07-12: con la camara controlando (0x13) el auto recibe el MAS PRUDENTE entre la camara y el Kommu.
+    Detenido (0x16), 3 s despues de salir, conductor acelerando (0x15) u otro estado: la de la camara sin tocar."""
+    estado = d[1] & 0x1F
+    # T1 PARADA 12-12: los 3 s de la camara sola solo despues de una salida de verdad (toque o conductor),
+    # no en cada micro-parada (eso armaba el frena-avanza-frena)
+    if CS.out.gasPressed and CS.out.standstill:
+      self.t1_salida_real = True
+    if self.t1_paso_c:
+      return self._t1_paso_c_3a2(CC, CS, d, estado)  # T1 PASO C 17-12
+    if estado == 0x16:
+      if self.t1_salida_real:
+        self.t1_long_gracia = 150  # 3 s (la camara manda 50 por segundo)
+      return d
+    if self.t1_long_gracia > 0:
+      self.t1_long_gracia -= 1
+      if self.t1_long_gracia == 0:
+        self.t1_salida_real = False
+      return d
+    if not CS.out.standstill and CS.out.vEgo > 3.0:
+      self.t1_salida_real = False  # ya anda: la proxima parada empieza de cero
+    if estado != 0x13 or not CC.longActive or CS.out.gasPressed:
+      return d
+    acc_cam = ((d[0] << 3) | (d[1] >> 5)) * 0.005 - 5.0
+    acc_kommu = min(max(float(CC.actuators.accel), -3.5), 2.0)
+    if acc_kommu >= acc_cam:
+      return d  # la camara es la mas prudente: va la suya, identica
+    return cherycan.t1_3a2_con_accel(d, acc_kommu)
+
+  def _t1_paso_c_3a2(self, CC, CS, d, estado):
+    """T1 PASO C 17-12: el Kommu manda; la camara gana solo si frena firme (<= -0,5) y mas que el Kommu.
+    Detenido (0x16), conductor acelerando (0x15) u otro estado: la de la camara sin tocar, como siempre."""
+    acc_cam = ((d[0] << 3) | (d[1] >> 5)) * 0.005 - 5.0
+    acc_kommu = min(max(float(CC.actuators.accel), -3.5), 2.0)
+    manda_kommu = False
+    if estado == 0x16:
+      if self.t1_salida_real:
+        self.t1_long_gracia = 150  # 3 s (la camara manda 50 por segundo)
+    elif self.t1_long_gracia > 0:
+      self.t1_long_gracia -= 1
+      if self.t1_long_gracia == 0:
+        self.t1_salida_real = False
+      # salida: el Kommu puede salir mas rapido que la camara, nunca frenar menos que ella
+      manda_kommu = estado == 0x13 and CC.longActive and not CS.out.gasPressed and acc_kommu > acc_cam > -0.5
+    else:
+      if not CS.out.standstill and CS.out.vEgo > 3.0:
+        self.t1_salida_real = False  # ya anda: la proxima parada empieza de cero
+      if estado == 0x13 and CC.longActive and not CS.out.gasPressed:
+        manda_kommu = not (acc_cam <= -0.5 and acc_cam < acc_kommu)  # camara = seguridad
+    if not manda_kommu:
+      self.t1_c_ult = acc_cam
+      return d
+    if not CS.out.standstill and CS.out.vEgo > 3.0:
+      acc_kommu = min(acc_kommu, acc_cam + 0.8)  # andando: nunca mas de +0,8 por encima de la camara
+    base = acc_cam if self.t1_c_ult is None else max(self.t1_c_ult, acc_cam)
+    acc_kommu = min(acc_kommu, base + 0.04)  # sube como mucho 0,04 por trama (2 m/s3): sin tirones
+    self.t1_c_ult = acc_kommu
+    return cherycan.t1_3a2_con_accel(d, acc_kommu)
+
   def _torque_spoof_disabled(self) -> bool:
     fp = self.CP.carFingerprint
     return (
@@ -284,6 +488,25 @@ class CarController(CarControllerBase):
       ))
       self.steer_status_counter = (self.steer_status_counter + 1) % 16
 
+  def _t1_toque(self, CS, CC, steer_req):
+    """T1 TEST 06-12 (manos): copia real del 0x394 + toque suave cada 6 s con TJA activo y Kommu manejando."""
+    raw = dict(CS.lkas_info_raw)
+    if CS.t1_cam_adas_state != 4:
+      self.t1_ref = None
+      self.t1_toque_hasta = 0
+      return raw
+    if self.t1_ref is None or raw["MAIN_TORQUE"] >= 90:
+      self.t1_ref = self.frame  # TJA recien activo (lineas azules) o toque real del conductor
+    if not (CC.latActive and steer_req):
+      self.t1_toque_hasta = 0
+      return raw
+    if self.frame >= self.t1_toque_hasta and (self.frame - self.t1_ref) * DT_CTRL >= 6.0:
+      self.t1_toque_hasta = self.frame + int(0.5 / DT_CTRL)
+      self.t1_ref = self.frame
+    if self.frame < self.t1_toque_hasta:
+      raw["MAIN_TORQUE"] = max(raw["MAIN_TORQUE"], 120.0)
+    return raw
+
   def update(self, CC, CS, now_nanos):
     del now_nanos
     can_sends = []
@@ -296,7 +519,16 @@ class CarController(CarControllerBase):
       driver_over = self._update_icaur_steer_override(CS, lat_active, CC.actuators.steeringAngleDeg)
     else:
       driver_over = CS.out.steeringPressed or CS.steer_related_intervention
+      if self.CP.carFingerprint == _JETOUR_T1_PHEV:
+        driver_over = CS.t1_driver_over or CS.steer_related_intervention  # T1 C2: no soltar por roces
     steer_req = lat_active and not driver_over
+    if self.CP.carFingerprint == _JETOUR_T1_PHEV:
+      # T1 VOLANTE200: despues de soltar, no retomar con el volante mas alla del tope (tiraba hacia afuera de la curva)
+      if not steer_req:
+        self.t1_espera_tope = True
+      elif abs(CS.out.steeringAngleDeg) <= t1_tope_angulo(CS):
+        self.t1_espera_tope = False
+      steer_req = steer_req and not self.t1_espera_tope
 
     apply_angle = CS.out.steeringAngleDeg
     tiggo22 = self.CP.carFingerprint == CAR.CHERY_TIGGO_8_PRO_2022_2024
@@ -321,7 +553,11 @@ class CarController(CarControllerBase):
       # Bus-2 mirror only when cruise is engaged. At standstill (cruise off) we let
       # panda forward the native LKAS_INFO PT->cam — injecting a stale spoof there
       # makes the cam see MAIN_TORQUE>0 with LKAS inactive, which the meter flags.
-      if not self._torque_spoof_disabled():
+      if self.CP.carFingerprint == _JETOUR_T1_PHEV:
+        # T1 TEST 06-12: copia fiel del 0x394 real hacia la camara (antes: torque inventado y bits 11-13 en 0)
+        if CS.out.cruiseState.enabled:
+          can_sends.append(cherycan.create_lkas_info_passthrough(self.packer, self._t1_toque(CS, CC, steer_req)))
+      elif not self._torque_spoof_disabled():
         can_sends.extend(cherycan.create_lkas_info_torque_spoof(
           self.packer, steer_req, steer_req,
           steer_related=CS.lkas_info_steer_related,
@@ -375,6 +611,9 @@ class CarController(CarControllerBase):
 
     self._update_acc_armed(CS)
     self._auto_resume(CS, can_sends)
+    if self.CP.carFingerprint == _JETOUR_T1_PHEV:
+      self._t1_gas_tap(CC, CS, can_sends)  # T1 SALIDA 06-12
+      self._t1_pasamano(CC, CS, can_sends)  # T1 PASAMANO 07-12
 
     new_actuators = CC.actuators.as_builder()
     if tiggo22:
