@@ -32,6 +32,7 @@
 #define SAFETY_HYUNDAI_CANFD 28U
 #define SAFETY_RIVIAN 33U
 #define SAFETY_VOLKSWAGEN_MEB 34U
+#define SAFETY_CHERY 39U  // capa 2 (Kommu); debe coincidir con car.capnp chery @39
 
 // Safety modes available only in debug builds
 #ifdef ALLOW_DEBUG
@@ -341,6 +342,12 @@ typedef struct {
   bool volkswagen_resume_button_prev;
   bool volkswagen_brake_pedal_switch;
   bool volkswagen_brake_pressure_detected;
+
+  // capa 2 (Kommu): Chery
+  bool chery_vehicle_stopped;
+  bool chery_tiggo22_acc_latched;
+  uint8_t chery_tiggo22_set_speed;
+  uint8_t chery_tiggo22_distance_bar;
 } SafetyState;
 
 typedef struct {
@@ -389,6 +396,13 @@ typedef struct {
 
   bool volkswagen_longitudinal;
   bool volkswagen_meb_alt_crc;
+
+  // capa 2 (Kommu): Chery
+  bool chery_omoda_safety;
+  bool chery_omoda_no_torque_spoof;
+  bool chery_icaur_safety;
+  bool chery_native_hud_fwd;
+  bool chery_tiggo22_safety;
 } SafetySetup;
 
 typedef struct {
@@ -420,5 +434,6 @@ extern const safety_hooks volkswagen_pq_hooks;
 extern const safety_hooks psa_hooks;
 extern const safety_hooks byd_hooks;
 extern const safety_hooks mg_hooks;
+extern const safety_hooks chery_hooks;  // capa 2
 
 #endif  // SAFETY_DECLARATIONS_H

@@ -22,6 +22,7 @@ from opendbc.car.psa.psacan import psa_checksum
 from opendbc.car.rivian.riviancan import rivian_checksum
 from opendbc.car.ford.fordcan import FORD_CHECKSUM_FIELDS, ford_checksum
 from opendbc.car.mg.mgcan import mg_checksum
+from opendbc.car.chery.cherycan import chery_checksum, chery_pcm_buttons_checksum  # capa 2
 
 
 class SignalType:
@@ -44,6 +45,7 @@ class SignalType:
   FORD_CHECKSUM = 16
   MG_CHECKSUM = 17
   HYUNDAI_CHECKSUM = 18
+  CHERY_CHECKSUM = 19  # capa 2
 
 
 @dataclass
@@ -239,6 +241,12 @@ def hyundai_setup_signal(sig: Signal, dbc_name: str, line_num: int) -> None:
     sig.counter_shift = 2 if sig.name.endswith("_MSB") else 0
 
 
+def chery_setup_signal(sig: Signal, dbc_name: str, line_num: int) -> None:  # capa 2
+  if sig.name == "CHECKSUM_BUTTONS":
+    sig.type = SignalType.CHRYSLER_CHECKSUM
+    sig.calc_checksum = chery_pcm_buttons_checksum
+
+
 @dataclass
 class ChecksumState:
   checksum_type: int
@@ -282,6 +290,8 @@ def get_checksum_state(dbc_name: str) -> ChecksumState | None:
     return ChecksumState(SignalType.PSA_CHECKSUM, psa_checksum)
   elif dbc_name.startswith("byd_"):
     return ChecksumState(SignalType.BYD_CHECKSUM, byd_checksum)
+  elif dbc_name.startswith("chery_"):  # capa 2
+    return ChecksumState(SignalType.CHERY_CHECKSUM, chery_checksum, chery_setup_signal)
   elif dbc_name == "ford_lincoln_base_pt":
     # Other _Cs fields are optional or use model-specific checksum algorithms.
     return ChecksumState(SignalType.FORD_CHECKSUM, ford_checksum, ford_setup_signal, checksum_pattern=r"_Cs$",

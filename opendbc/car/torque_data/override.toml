@@ -114,6 +114,15 @@ legend = ["LAT_ACCEL_FACTOR", "MAX_LAT_ACCEL_MEASURED", "FRICTION"]
 # Dashcam or fallback configured as ideal car
 "MOCK" = [10.0, 10, 0.0]
 
+# capa 2 (Kommu): Chery / Jetour
+"CHERY_JAECOO_J7_PHEV" = [2.5, 2.5, 0.1]
+"CHERY_JETOUR_T1_IDM_PHEV" = [2.5, 2.5, 0.1]
+"CHERY_JAECOO_J7_PETROL" = [2.5, 2.5, 0.1]
+"CHERY_TIGGO_8_PRO_2025" = [2.5, 2.5, 0.1]
+"CHERY_TIGGO_8_PRO_2022_2024" = [2.5, 2.5, 0.1]
+"CHERY_OMODA_5" = [2.5, 2.5, 0.1]
+"CHERY_ICAUR_03" = [2.5, 2.5, 0.1]
+
 # Manually checked
 "HONDA_CIVIC_2022" = [2.5, 1.2, 0.15]
 "HONDA_HRV_3G" = [2.5, 1.2, 0.2]

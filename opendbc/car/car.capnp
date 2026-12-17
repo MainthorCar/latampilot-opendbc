@@ -214,6 +214,7 @@ struct CarState {
   # button presses
   buttonEvents @11 :List(ButtonEvent);
   buttonEnable @57 :Bool;  # user is requesting enable, usually one frame. set if pcmCruise=False
+  personality @62 :Int8 = -1;  # capa 2 (Kommu): personalidad leida del auto
   leftBlinker @20 :Bool;
   rightBlinker @21 :Bool;
   genericToggle @23 :Bool;
@@ -648,6 +649,7 @@ struct CarParams {
     volvo @36;
     bmw @37;
     mg @38;
+    chery @39;  # capa 2 (Kommu)
   }
 
   enum SteerControlType {

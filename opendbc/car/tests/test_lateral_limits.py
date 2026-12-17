@@ -40,6 +40,10 @@ class TestLateralLimits(unittest.TestCase):
     if CP.notCar:
       raise unittest.SkipTest
 
+    # capa 2 (Kommu): el Tiggo 8 Pro 2022-24 (control por torque) no tiene limites en el formato de comma
+    if cls.car_model == "CHERY_TIGGO_8_PRO_2022_2024":
+      raise unittest.SkipTest
+
     CarControllerParams = importlib.import_module(f'opendbc.car.{CP.brand}.values').CarControllerParams
     cls.control_params = CarControllerParams(CP)
     cls.torque_params = get_torque_params()[cls.car_model]

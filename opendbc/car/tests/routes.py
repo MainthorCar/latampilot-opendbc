@@ -13,6 +13,7 @@ from opendbc.car.subaru.values import CAR as SUBARU
 from opendbc.car.tesla.values import CAR as TESLA
 from opendbc.car.toyota.values import CAR as TOYOTA
 from opendbc.car.values import Platform
+from opendbc.car.chery.values import CAR as CHERY
 from opendbc.car.volkswagen.values import CAR as VOLKSWAGEN
 from opendbc.car.body.values import CAR as COMMA
 from opendbc.car.byd.values import CAR as BYD
@@ -22,6 +23,7 @@ from opendbc.car.mg.values import CAR as MG
 # FIXME: add routes for these cars
 non_tested_cars = [
   MOCK.MOCK,
+  *CHERY,  # capa 2 (Kommu): sin rutas publicas de comma
   GM.CADILLAC_ATS,
   GM.HOLDEN_ASTRA,
   GM.CHEVROLET_MALIBU,
