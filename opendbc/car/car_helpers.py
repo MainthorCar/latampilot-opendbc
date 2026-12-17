@@ -1,4 +1,5 @@
 import os
+import re
 import time
 
 from opendbc.car import gen_empty_fingerprint
@@ -8,11 +9,67 @@ from opendbc.car.structs import CarParams, CarParamsT
 from opendbc.car.fingerprints import eliminate_incompatible_cars, all_legacy_fingerprint_cars
 from opendbc.car.fw_versions import ObdCallback, get_fw_versions_ordered, get_present_ecus, match_fw_to_car
 from opendbc.car.mock.values import CAR as MOCK
-from opendbc.car.values import BRANDS
+from opendbc.car.values import BRANDS, PLATFORMS
 from opendbc.car.vin import get_vin, is_valid_vin, VIN_UNKNOWN
 
 FRAME_FINGERPRINT = 100  # 1s
 
+
+
+# capa Kommu: el auto se elige por nombre desde la app (param CarName), como en bukapilot.
+# Estas funciones son puras (no leen Params); quien las usa es openpilot (card.py y appbridged).
+unsupported_brands = {
+  "body", "chrysler", "gm", "hyundai",
+  "kia", "mazda", "nissan", "psa", "rivian",
+  "subaru", "tesla", "volkswagen"
+}
+unsupported_platforms = {
+  "ACURA", "GENESIS",
+  "HONDA_E", "HONDA_FIT", "HONDA_FREED", "HONDA_INSIGHT",
+  "HONDA_ODYSSEY", "HONDA_PASSPORT", "HONDA_PILOT", "HONDA_RIDGELINE"
+}
+unsupported_cars = {
+  "(South America only)"
+}
+
+CAR_MAPPING = {
+  pkey: [
+    name for cdoc in getattr(platform.config, "car_docs", [])
+    if (name := getattr(cdoc, "name", None)) and not any(re.search(".*".join(uc.split()), name) for uc in unsupported_cars)
+  ]
+  for pkey, platform in PLATFORMS.items()
+  if not any(b.__module__.split(".")[-2] in unsupported_brands and platform in b for b in BRANDS)
+     and not any(up in pkey for up in unsupported_platforms)
+}
+
+
+def supported_cars() -> list[str]:
+  return sorted(n for ns in CAR_MAPPING.values() for n in ns)
+
+
+def car_name_to_platform(car_name: str) -> str | None:
+  return next((p for p, ns in CAR_MAPPING.items() if car_name in ns), None)
+
+
+def fingerprint_to_display_name(fp: str | None) -> str:
+  if not fp:
+    return ""
+  return " ".join(
+    "-".join(s.capitalize() for s in seg.split("-")) if "-" in seg else seg.capitalize()
+    for seg in fp.split("_") if seg
+  )
+
+
+def remove_year(name: str | None) -> str | None:
+  return (
+    None if name is None else (
+      name[:m.start()].strip() if (m := re.search(r"\s+(\d{2,4})(?:-(\d{2,4}))?$", name))
+      and (valid := (lambda y: (00 <= y <= 99) or (2000 <= y <= 3000)))
+      and valid(int(m.group(1)))
+      and (not m.group(2) or valid(int(m.group(2))))
+      else name.strip()
+    )
+  )
 
 def load_interfaces(brand_names):
   ret = {}

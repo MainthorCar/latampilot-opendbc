@@ -475,7 +475,8 @@ struct CarParams {
 
   minEnableSpeed @7 :Float32;
   minSteerSpeed @8 :Float32;
-  steerAtStandstill @77 :Bool;  # is steering available at standstill? just check if it faults
+  steerAtStandstill @77 :Bool;
+  carName @78 :Text;  # capa Kommu: nombre elegido en la app (sin anio)  # is steering available at standstill? just check if it faults
   safetyConfigs @62 :List(SafetyConfig);
   alternativeExperience @65 :Int16;      # panda flag for features like no disengage on gas
 
