@@ -248,7 +248,7 @@ static bool chery_tx_hook(const CANPacket_t *msg) {
   if (((msg->addr == CHERY_GAS) || (msg->addr == CHERY_T1_PT107) || (msg->addr == CHERY_T1_PT160)) && (msg->bus == 2U)) {  // T1 SALIDA2
     tx = safety.controls_allowed && safety.chery_vehicle_stopped;
     if (tx) {
-      safety.chery_t1_gas_tap_ts = microsecond_timer_get();
+      safety.chery_t1_gas_tap_ts = safety_ts;
       if (msg->addr == CHERY_GAS) {  // T1 SALIDA22
         safety.chery_t1_gas_tap_win = ((msg->data[7] & 0x80U) != 0U) ? 50000U : 15000U;
       }
@@ -260,7 +260,7 @@ static bool chery_tx_hook(const CANPacket_t *msg) {
     const uint16_t acc_raw = (uint16_t)(((uint16_t)msg->data[0] << 3U) | ((uint16_t)msg->data[1] >> 5U));
     tx = safety_setup.chery_jetour_safety && safety.controls_allowed && (acc_raw <= CHERY_T1_ACC_MAX_RAW);
     if (tx) {
-      safety.chery_t1_acc_ts = microsecond_timer_get();
+      safety.chery_t1_acc_ts = safety_ts;
       safety.chery_t1_acc_seen = true;
     }
   }
@@ -281,7 +281,7 @@ static bool chery_fwd_hook(int bus_num, int addr) {
                                  (addr == (int)CHERY_STEER_STATUS))) {
       block = safety.controls_allowed;
     } else if ((addr == (int)CHERY_T1_ACC) && safety_setup.chery_jetour_safety && safety.controls_allowed && safety.chery_t1_acc_seen &&
-               (safety_get_ts_elapsed(microsecond_timer_get(), safety.chery_t1_acc_ts) < CHERY_T1_ACC_WIN)) {
+               (safety_get_ts_elapsed(safety_ts, safety.chery_t1_acc_ts) < CHERY_T1_ACC_WIN)) {
       // T1 PASAMANO 07-12: frenar el 0x3A2 de la camara SOLO mientras el Kommu manda su copia (ultimos 60 ms)
       block = true;
     } else if (addr == (int)CHERY_LANE_KEEP) {
@@ -307,7 +307,7 @@ static bool chery_fwd_hook(int bus_num, int addr) {
   if (bus_num == 0) {
     // T1 SALIDA 06-12: mientras el Kommu manda el toque (y 50 ms despues), no reenviar el 0xFA real a la camara
     if (((addr == (int)CHERY_GAS) || (addr == (int)CHERY_T1_PT107) || (addr == (int)CHERY_T1_PT160)) && safety.chery_t1_gas_tap_seen &&  // T1 SALIDA2
-        (safety_get_ts_elapsed(microsecond_timer_get(), safety.chery_t1_gas_tap_ts) < safety.chery_t1_gas_tap_win)) {  // T1 SALIDA22
+        (safety_get_ts_elapsed(safety_ts, safety.chery_t1_gas_tap_ts) < safety.chery_t1_gas_tap_win)) {  // T1 SALIDA22
       block = true;
     } else if ((addr == (int)CHERY_EPS) && chery_cam_torque_spoof_active() && !safety_setup.chery_omoda_no_torque_spoof) {
       block = true;
