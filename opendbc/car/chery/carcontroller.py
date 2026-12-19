@@ -354,7 +354,7 @@ class CarController(CarControllerBase):
     """T1 SALIDA LEAD 12-12: True si el auto de adelante (radarState del Kommu) se esta yendo."""
     try:
       if self.t1_sm is None:
-        from cereal import messaging
+        from openpilot.cereal import messaging  # 1.0: cereal esta dentro de openpilot
         self.t1_sm = messaging.SubMaster(["radarState"])
       self.t1_sm.update(0)
     except Exception:
@@ -367,7 +367,7 @@ class CarController(CarControllerBase):
       self.t1_lead_frame = self.frame
       l = self.t1_sm["radarState"].leadOne
       ok = False
-      if l.status and l.dRel > 0:
+      if l.present and l.dRel > 0:  # 1.0: antes se llamaba status
         self.t1_lead_dmin = min(self.t1_lead_dmin, l.dRel)
         ok = l.vLead * 3.6 >= 1.0 and l.dRel >= self.t1_lead_dmin + 0.5
       self.t1_lead_cnt = self.t1_lead_cnt + 1 if ok else 0

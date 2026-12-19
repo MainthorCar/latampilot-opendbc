@@ -273,6 +273,30 @@ BO_ 933 LKA_STATUS: 8 XXX
  SG_ COUNTER : 51|4@0+ (1,0) [0|15] "" XXX
  SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
 
+BO_ 1005 T1_RADAR_CENTER: 8 XXX
+ SG_ CENTER_VALID : 7|1@0+ (1,0) [0|1] "" XXX
+ SG_ CENTER_TYPE : 6|4@0+ (1,0) [0|15] "" XXX
+ SG_ CENTER_DISTANCE : 2|8@0+ (0.5,0) [0|127.5] "m" XXX
+ SG_ CENTER_LATERAL : 10|11@0+ (0.05,-50) [-50|52.35] "m" XXX
+ SG_ CENTER_2_VALID : 31|1@0+ (1,0) [0|1] "" XXX
+ SG_ CENTER_2_TYPE : 30|4@0+ (1,0) [0|15] "" XXX
+ SG_ CENTER_2_DISTANCE : 26|8@0+ (0.5,0) [0|127.5] "m" XXX
+ SG_ CENTER_2_LATERAL : 34|11@0+ (0.05,-50) [-50|52.35] "m" XXX
+ SG_ COUNTER : 51|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 1018 T1_RADAR_SIDES: 8 XXX
+ SG_ LEFT_VALID : 7|1@0+ (1,0) [0|1] "" XXX
+ SG_ LEFT_TYPE : 6|4@0+ (1,0) [0|15] "" XXX
+ SG_ LEFT_DISTANCE : 2|8@0+ (0.5,0) [0|127.5] "m" XXX
+ SG_ LEFT_LATERAL : 10|11@0+ (0.05,-50) [-50|52.35] "m" XXX
+ SG_ RIGHT_VALID : 31|1@0+ (1,0) [0|1] "" XXX
+ SG_ RIGHT_TYPE : 30|4@0+ (1,0) [0|15] "" XXX
+ SG_ RIGHT_DISTANCE : 26|8@0+ (0.5,0) [0|127.5] "m" XXX
+ SG_ RIGHT_LATERAL : 34|11@0+ (0.05,-50) [-50|52.35] "m" XXX
+ SG_ COUNTER : 51|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
 BO_ 1201 BSM_LEFT: 8 XXX
  SG_ LEFT_FAR_APPROACHING : 12|1@0+ (1,0) [0|1] "" XXX
  SG_ LEFT_APPROACHING : 14|1@0+ (1,0) [0|1] "" XXX
@@ -364,3 +388,7 @@ VAL_ 773 DISTANCE_BAR 0 "2_BAR" 1 "3_BAR" 2 "1_BAR" 3 "ACC_OFF";
 CM_ BO_ 775 "Tiggo 8 2022-24 STEER_STATUS (0x307): cam->PT dropped; PT spoof copies LKAS_AVAILABLE, LKAS_AVAILABLE_2, ADAS_STATE from cam and forces LKAS_FAULT=0.";
 
 CM_ SG_ 773 DISTANCE_BAR "Tiggo 8 Pro 2022-24 cluster: raw 2=1 bar aggressive, raw 0=2 bar standard, raw 1=3 bar relaxed, raw 3=ACC off.";
+CM_ SG_ 903 AEB "Jetour T1 iDM: stock emergency braking active. Verified 2026-12-18 19:15:34 UTC, real event (bicycle crossing), camera side, 4.0 s, together with PCW.";
+CM_ SG_ 903 PCW "Jetour T1 iDM: stock forward collision warning. Verified 2026-12-18 19:15:34 UTC, same event as AEB.";
+CM_ BO_ 1005 "Jetour T1 iDM, camera side, 20 Hz: object ahead in own lane. Second object always empty so far. Distance checked against the cluster app (median error 0 m, 98% below 2 m).";
+CM_ BO_ 1018 "Jetour T1 iDM, camera side, 20 Hz: objects ahead in the left and right lanes. No relative speed in either message. LATERAL: + is left.";
