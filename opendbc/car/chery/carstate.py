@@ -3,6 +3,7 @@ from opendbc.can import CANParser
 from opendbc.car import Bus, create_button_events
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
+from opendbc.car.chery.t1_mano import Mano
 from opendbc.car.chery.values import (
   CAM_PARSER_MSGS,
   CANBUS,
@@ -63,6 +64,8 @@ class CarState(CarStateBase):
     self.prev_angle = 0.0
     self.t1_press_cnt = 0  # T1 TEST 06-12 (volante)
     self.t1_driver_over = False  # T1 C2
+    self.t1_mano = Mano()  # T1 CURVAS 19-12
+    self.t1_cede = 0.0
     self.t1_acc_mode = 0  # T1 SALIDA 06-12: modo ACC de 3 bits (lo llena el parche STOP&GO)
     self.t1_fa = None  # T1 SALIDA 06-12: copia del 0xFA real (b0, b1, b4, b5, contador)
     self.t1_pt107 = None  # T1 SALIDA2 06-12: copia del 0x107 real (32 bytes)
@@ -171,6 +174,10 @@ class CarState(CarStateBase):
         self.t1_press_cnt = self.t1_press_cnt + 1 if _t1t > 5 else 0
         # T1 C2: esto solo decide cuando el Kommu suelta el volante (carcontroller)
         self.t1_driver_over = (_t1t > 12 and self.t1_press_cnt >= 5) or self.t1_press_cnt >= 30
+        if self.t1_mano.activo:  # T1 CURVAS 19-12: la fuerza sostenida de la mano esta en 0x394
+          _li = cp.vl["LKAS_INFO"]
+          _f = float(_li["MAIN_TORQUE"]) * (-1.0 if int(_li["T1_BIT13"]) == 1 else 1.0)
+          self.t1_driver_over, self.t1_cede = self.t1_mano.update(_f, self.t1_driver_over)
       # T1 C2: original — lo usa la vigilancia del conductor (toque del volante)
       ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > 5, 5)
       ret.gasPressed = cp.vl["GAS"]["GAS_PEDAL_PRESSURE"] > 0.01

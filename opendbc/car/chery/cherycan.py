@@ -164,6 +164,15 @@ def t1_3a2_con_accel(d8, accel: float):
   return bytes(n)
 
 
+def t1_3a2_retenido(d8):
+  """T1 MANDO 19-12: el 0x3A2 de la camara convertido en "detenido", igual al que manda ella (4b 16 00 00 12): -2,0 m/s2 y estado 0x16.
+  Byte 5 y contador (byte 6) quedan los de la camara."""
+  n = bytearray(d8[:8])
+  n[0], n[1], n[2], n[3], n[4] = 0x4B, 0x16, 0x00, 0x00, 0x12
+  n[7] = chery_checksum(0x3A2, None, n)
+  return bytes(n)
+
+
 def create_t1_acc_3a2(d8):
   """T1 PASAMANO 07-12: copia IDENTICA del 0x3A2 de la camara (pedido de aceleracion del ACC), hacia el auto (bus 0)."""
   from opendbc.car.can_definitions import CanData

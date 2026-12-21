@@ -1,3 +1,5 @@
+import math
+
 from opendbc.car.structs import car
 from opendbc.can.packer import CANPacker
 
@@ -41,19 +43,22 @@ ButtonType = car.CarState.ButtonEvent.Type
 _TIGGO_PLATFORMS = (CAR.CHERY_TIGGO_8_PRO_2025, CAR.CHERY_TIGGO_8_PRO_2022_2024)
 _JETOUR_T1_PHEV = CAR.CHERY_JETOUR_T1_IDM_PHEV
 
-# T1 VOLANTE200 09-12: mismos numeros que en el panda (chery.h)
-T1_TOPE = ((16.0, 360.0), (20.0, 250.0), (25.0, 160.0), (30.0, 120.0))  # T1 TOPE360: (km/h, grados)
-T1_PASO_MAX = 4.0  # grados por mensaje (50 por segundo)
-T1_LEJOS_MAX = 20.0  # grados entre el pedido y el volante real (el panda acepta arrancar hasta a 25)
+# T1 MANDO 19-12: la camara gana solo si frena fuerte (y suelta cuando afloja)
+T1_EMERGENCIA_ON = -1.5  # m/s2
+T1_EMERGENCIA_OFF = -1.0  # m/s2
+T1_SUBE = 0.06  # m/s2 por trama (50 por segundo): 3 m/s3
+T1_ARRANQUE = 0.5  # m/s2: primer pedido al salir de parado (la camara arranca con 0,2)
+
+# T1 SIN TOPES 20-12: misma regla que el BYD Atto 3 de sunnypilot, sin tabla propia
+T1_ANGULO_MAX = 360.0  # grados: maximo que acepta el panda (el BYD usa 390)
+T1_FUERZA_MAX = 3.0 + 9.81 * 0.06  # m/s2 de costado (MAX_LATERAL_ACCEL de opendbc)
+T1_PASO_MAX = 5.0  # T1 SIN TOPES 20-12: grados por mensaje (50 por segundo), igual que el BYD de sunnypilot. El panda acepta 6
 
 
 def t1_tope_angulo(CS) -> float:
-  """T1 TOPE360: 360 grados hasta 16 km/h, 250 a 20, 160 a 25, 120 desde 30."""
-  kph = max(CS.out.vEgo, CS.out.vEgoRaw) * 3.6
-  for (v0, a0), (v1, a1) in zip(T1_TOPE, T1_TOPE[1:], strict=False):
-    if kph <= v1:
-      return a0 + (a1 - a0) * max(kph - v0, 0.0) / (v1 - v0)
-  return T1_TOPE[-1][1]
+  """Angulo maximo del volante para no pasar T1_FUERZA_MAX a esta velocidad (geometria medida del T1)."""
+  v = max(CS.out.vEgo, CS.out.vEgoRaw, 1.0)
+  return min(math.degrees(T1_FUERZA_MAX / (v * v) * 41.44 * (1 + 0.0016 * v * v)), T1_ANGULO_MAX)
 
 
 class CarController(CarControllerBase):
@@ -95,6 +100,10 @@ class CarController(CarControllerBase):
     self.t1_salida_lead = CP.carFingerprint == _JETOUR_T1_PHEV and _os.path.exists("/data/t1_salida_lead_activo")
     # T1 PASO C 17-12: el Kommu manda la velocidad, la camara queda de seguridad. Interruptor: /data/t1_paso_c_activo
     self.t1_paso_c = CP.carFingerprint == _JETOUR_T1_PHEV and _os.path.exists("/data/t1_paso_c_activo")
+    # T1 MANDO 19-12: el Kommu decide parar, salir y acelerar; la camara solo emergencias. Interruptor: /data/t1_mando_activo
+    self.t1_mando = CP.carFingerprint == _JETOUR_T1_PHEV and CP.openpilotLongitudinalControl and _os.path.exists("/data/t1_mando_activo")
+    self.t1_camino = CP.carFingerprint == _JETOUR_T1_PHEV and _os.path.exists("/data/t1_camino_activo")  # T1 CAMINO 20-12
+    self.t1_emergencia = False
     self.t1_c_ult = None  # T1 PASO C: ultimo pedido mandado al auto (para subir sin tirones)
     self.t1_sm = None
     self.t1_lead_dmin = 1e9
@@ -168,15 +177,14 @@ class CarController(CarControllerBase):
     prev = self.last_apply_angle if self.last_apply_angle is not None else meas
     if self.CP.carFingerprint == _JETOUR_T1_PHEV:  # T1 VOLANTE200: siempre, tambien en el primer mensaje
       # T1 C2: suavizado extra en ciudad contra el vaiven de 2-3 grados (3 Hz <=20 km/h -> 10 Hz >=50 km/h)
-      import math
       _kph = CS.out.vEgo * 3.6
       _f = 3.0 + 7.0 * min(max((_kph - 20.0) / 30.0, 0.0), 1.0)
       _a = math.exp(-2.0 * math.pi * _f * 0.02)
       filtered = _a * prev + (1.0 - _a) * actuators.steeringAngleDeg
-      # T1 VOLANTE200: tope segun la velocidad, no alejarse del volante real, y paso maximo por mensaje
+      filtered += CS.t1_cede * (meas - filtered)  # T1 CURVAS 19-12: con mano firme acompania al volante
+      # T1 SIN TOPES 20-12: solo el maximo segun la velocidad y el paso por mensaje. Al tomar el volante, prev = volante real
       _tope = t1_tope_angulo(CS)
       _obj = min(max(filtered, -_tope), _tope)
-      _obj = min(max(_obj, meas - T1_LEJOS_MAX), meas + T1_LEJOS_MAX)
       self.last_apply_angle = float(min(max(_obj, prev - T1_PASO_MAX), prev + T1_PASO_MAX))
       return self.last_apply_angle
     else:
@@ -307,11 +315,15 @@ class CarController(CarControllerBase):
     _res_ok = libre and parado6 and CC.cruiseControl.resume
     self.t1_res_largo = getattr(self, "t1_res_largo", 0) + 1 if _res_ok else 0
     quiere = _res_ok and (self.t1_avanzo or self.t1_res_largo >= 80)
+    if self.t1_mando:
+      parado6 = CC.enabled and CS.out.standstill and modo in (5, 6)  # T1 MANDO: tambien en los primeros 3 s de parado
+      self.t1_res_largo = self.t1_res_largo + 1 if libre and parado6 and CC.cruiseControl.resume else 0
+      quiere = self.t1_res_largo >= 3  # T1 MANDO: el plan ya confirmo la salida, no hay nada que esperar
     # T1 SALIDA LEAD 12-12: tambien sale apenas el Kommu ve que el de adelante se va, sin esperar cartel ni resume
-    se_fue = self._t1_se_fue(parado6) if self.t1_salida_lead else False
+    se_fue = self._t1_se_fue(parado6) if self.t1_salida_lead and not self.t1_mando else False  # T1 MANDO: decide el plan
     quiere = quiere or (libre and parado6 and se_fue)
     self.t1_resume_cnt = self.t1_resume_cnt + 1 if quiere else 0
-    if quiere and se_fue:
+    if quiere and (se_fue or self.t1_mando):
       self.t1_resume_cnt = max(self.t1_resume_cnt, 20)  # T1 SALIDA LEAD: sin la espera de 0,2 s
     if self.t1_tap_left == 0 and self.t1_resume_cnt >= 20 and self.frame >= self.t1_tap_next:
       self.t1_tap_left = 30  # 0,3 s
@@ -321,7 +333,7 @@ class CarController(CarControllerBase):
       self.t1_vio7 = 0  # T1 SALIDA21
       self.t1_soltar = 0
     # T1 SALIDA21 06-12: pisar hasta que la camara confirme el modo 7 (3 ciclos), y despues soltar prolijo
-    sigue = libre and CS.out.standstill and modo in (3, 6, 7)
+    sigue = libre and CS.out.standstill and modo in ((3, 5, 6, 7) if self.t1_mando else (3, 6, 7))
     if self.t1_tap_left > 0:
       if not sigue:
         self.t1_tap_left = 0  # freno, acelerador, desconexion, auto andando o ACC apagado: cortar ya
@@ -390,6 +402,8 @@ class CarController(CarControllerBase):
     """T1 LONG 07-12: con la camara controlando (0x13) el auto recibe el MAS PRUDENTE entre la camara y el Kommu.
     Detenido (0x16), 3 s despues de salir, conductor acelerando (0x15) u otro estado: la de la camara sin tocar."""
     estado = d[1] & 0x1F
+    if self.t1_mando:
+      return self._t1_mando_3a2(CC, CS, d, estado)  # T1 MANDO 19-12
     # T1 PARADA 12-12: los 3 s de la camara sola solo despues de una salida de verdad (toque o conductor),
     # no en cada micro-parada (eso armaba el frena-avanza-frena)
     if CS.out.gasPressed and CS.out.standstill:
@@ -413,6 +427,32 @@ class CarController(CarControllerBase):
     acc_kommu = min(max(float(CC.actuators.accel), -3.5), 2.0)
     if acc_kommu >= acc_cam:
       return d  # la camara es la mas prudente: va la suya, identica
+    return cherycan.t1_3a2_con_accel(d, acc_kommu)
+
+  def _t1_mando_3a2(self, CC, CS, d, estado):
+    """T1 MANDO 19-12: con la camara controlando (0x13) manda siempre el Kommu.
+    Parado y sin salida decidida: "detenido" (0x16), que es lo que deja al auto retenido de verdad.
+    La camara gana solo en emergencia. Detenido por ella (0x16), conductor acelerando (0x15) u otro estado: la suya sin tocar."""
+    acc_cam = ((d[0] << 3) | (d[1] >> 5)) * 0.005 - 5.0
+    if estado != 0x13 or not CC.longActive or CS.out.gasPressed:
+      self.t1_emergencia = False
+      self.t1_c_ult = None if estado == 0x16 else acc_cam
+      return d
+    if CS.out.standstill and not CC.cruiseControl.resume:
+      self.t1_emergencia = False
+      self.t1_c_ult = None
+      return cherycan.t1_3a2_retenido(d)
+    acc_kommu = min(max(float(CC.actuators.accel), -3.5), 2.0)
+    if acc_cam <= T1_EMERGENCIA_ON:
+      self.t1_emergencia = True
+    elif acc_cam > T1_EMERGENCIA_OFF:
+      self.t1_emergencia = False
+    if self.t1_emergencia and acc_cam < acc_kommu:
+      self.t1_c_ult = acc_cam
+      return d
+    tope = T1_ARRANQUE if self.t1_c_ult is None else self.t1_c_ult + T1_SUBE  # sube sin tirones, baja sin demora
+    acc_kommu = min(acc_kommu, tope)
+    self.t1_c_ult = acc_kommu
     return cherycan.t1_3a2_con_accel(d, acc_kommu)
 
   def _t1_paso_c_3a2(self, CC, CS, d, estado):
